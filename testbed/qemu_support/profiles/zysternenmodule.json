@@ -1,0 +1,44 @@
+{
+  "name": "zysternenmodule",
+  "mqtt_inputs": ["pressure", "distance", "water_temperature", "air_temperature"],
+  "adc": {
+    "pressure": {
+      "controller": "adc1",
+      "channel": 8,
+      "unit": "raw"
+    }
+  },
+  "onewire": {
+    "port": "PA6",
+    "sensors": [
+      {
+        "role": "water",
+        "rom": "2801000000000029",
+        "qemu_index": 0,
+        "initial_c": 23.75
+      },
+      {
+        "role": "air",
+        "rom": "2802000000000070",
+        "qemu_index": 1,
+        "initial_c": 24.75
+      }
+    ]
+  },
+  "ultrasonic": {
+    "model": "hc-sr04",
+    "trigger": "PA4",
+    "echo": "PA5",
+    "mqtt_input": "distance",
+    "unit": "mm",
+    "min_mm": 0,
+    "max_mm": 4000
+  },
+  "gpio_outputs": {
+    "PA0": "pressure",
+    "PA1": "ultrasonic",
+    "PA2": "temperature"
+  },
+  "pump_actors": [],
+  "actor_types": {}
+}
