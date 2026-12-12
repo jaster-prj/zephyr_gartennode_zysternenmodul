@@ -44,7 +44,8 @@ class ProductionW1Test(unittest.TestCase):
                 [
                     str(QEMU),
                     "-M",
-                    f"gartennode,canbus=bus0,boot-vector-offset={BOOT_VECTOR_OFFSET}",
+                    f"gartennode,canbus=bus0,boot-vector-offset={BOOT_VECTOR_OFFSET},"
+                    "w1-gpio-pin=6",
                     "-object",
                     "can-bus,id=bus0",
                     "-object",
@@ -82,7 +83,9 @@ class ProductionW1Test(unittest.TestCase):
                         f"temperature-milli-c-{index}",
                         round(sensor["initial_c"] * 1000),
                     )
-                qmp.set_property("/machine/soc/hcsr04", "distance-mm", 1710)
+                qmp.set_property(
+                    "/machine/soc/hcsr04", "distance-mm", 1710
+                )
                 qmp.execute("cont")
                 time.sleep(5)
                 self._wait_for_bootup(can_peer)
@@ -95,8 +98,11 @@ class ProductionW1Test(unittest.TestCase):
                 # Disable via the sensor-enable CO_OD object. A changed QMP
                 # input must not reach the measurement until the sensor is
                 # enabled again.
-                initial = self._sdo_upload_float(can_peer, local_port, 0x2119, 1)
                 self._sdo_download(can_peer, local_port, 0x2115, 0, 0, 1)
+                # Let any in-flight conversion drain before recording the
+                # value that must remain stable while the sensor is disabled.
+                time.sleep(0.35)
+                initial = self._sdo_upload_float(can_peer, local_port, 0x2119, 1)
                 qmp.set_property(
                     "/machine/soc/w1", "temperature-milli-c-0", 30250
                 )

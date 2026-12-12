@@ -6,7 +6,7 @@ import time
 import unittest
 import uuid
 
-from companion import CisternInputCompanion
+from companion import NativeSimAdapter
 
 
 @unittest.skipUnless(os.getenv("RUN_MQTT_INTEGRATION") == "1", "requires MQTT broker")
@@ -26,7 +26,7 @@ class BrokerTests(unittest.TestCase):
         ):
             receiver.bind(("127.0.0.1", 0))
             receiver.setblocking(False)
-            CisternInputCompanion(
+            NativeSimAdapter(
                 client, sender, receiver.getsockname(), f"companion-test-{unique}", "cistern-1"
             )
             publisher.connect(host, port)

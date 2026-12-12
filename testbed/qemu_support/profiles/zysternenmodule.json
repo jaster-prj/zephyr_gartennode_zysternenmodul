@@ -1,11 +1,19 @@
 {
   "name": "zysternenmodule",
-  "mqtt_inputs": ["pressure", "distance", "water_temperature", "air_temperature"],
+  "initial_level_mm": 800,
+  "mqtt_inputs": ["level_mm", "water_temperature", "air_temperature", "node_configuration"],
+  "node_configuration": {
+    "pressure_sensor_height_mm": 20,
+    "pressure_measurement_range_mm": 3000,
+    "pressure_zero_voltage_v": 0,
+    "pressure_span_voltage_v": 3.3,
+    "ultrasonic_sensor_height_mm": 2600
+  },
   "adc": {
-    "pressure": {
+    "level_mm": {
       "controller": "adc1",
       "channel": 8,
-      "unit": "raw"
+      "unit": "millivolts"
     }
   },
   "onewire": {
@@ -27,9 +35,10 @@
   },
   "ultrasonic": {
     "model": "hc-sr04",
+    "initial_mm": 1800,
     "trigger": "PA4",
     "echo": "PA5",
-    "mqtt_input": "distance",
+    "water_level_input": "level_mm",
     "unit": "mm",
     "min_mm": 0,
     "max_mm": 4000

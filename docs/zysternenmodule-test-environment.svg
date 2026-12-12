@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1480" height="2220" viewBox="0 0 1480 2220" role="img" aria-labelledby="title desc">
+  <title id="title">Zysternenmodule collaboration diagram: QEMU and native-sim</title>
+  <desc id="desc">Sequence-style collaboration diagrams show QMP and native-sim companion sensor-model control, firmware sensor drivers updating CO_OD, and CANopen exchanging data only with CO_OD over CAN.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0 0L10 5 0 10z" fill="#334155"/></marker>
+    <style>
+      text{font-family:Inter,"Segoe UI",Arial,sans-serif;fill:#172033}.title{font-size:29px;font-weight:700}.head{font-size:21px;font-weight:700}.participant{font-size:15px;font-weight:700}.msg{font-size:13px}.small{font-size:13px;fill:#475569}.lifeline{stroke:#94a3b8;stroke-width:1.5;stroke-dasharray:6 6}.message{stroke:#334155;stroke-width:2;marker-end:url(#arrow)}.back{stroke:#15803d;stroke-width:2;marker-end:url(#arrow)}.panel{stroke-width:2;rx:16}
+    </style>
+  </defs>
+  <rect width="1480" height="2220" fill="#f8fafc"/>
+  <text x="740" y="42" text-anchor="middle" class="title">Zysternenmodule · collaboration / message-flow diagrams</text>
+  <rect x="35" y="65" width="1410" height="125" class="panel" fill="#dbeafe" stroke="#60a5fa"/>
+  <text x="60" y="96" class="head">Dashboard inputs · garden/{garden}/modules/{module}/input/{key}</text>
+  <text x="60" y="127" class="msg">Environmental inputs only: level_mm (water level, mm), water_temperature (°C), air_temperature (°C); temperatures −55…125 °C</text>
+  <text x="60" y="158" class="msg">Sensor mounting/calibration, DS18B20 ROM identities, and node_configuration are model configuration, not environmental measurements.</text>
+
+  <rect x="35" y="210" width="1410" height="590" class="panel" fill="#ecfdf5" stroke="#4ade80"/>
+  <text x="740" y="244" text-anchor="middle" class="head">QEMU production test collaboration</text>
+  <rect x="45" y="260" width="210" height="45" rx="8" fill="#fff" stroke="#94a3b8"/><text x="150" y="288" text-anchor="middle" class="participant">Python test / MQTT input</text>
+  <rect x="315" y="260" width="210" height="45" rx="8" fill="#fff" stroke="#94a3b8"/><text x="420" y="288" text-anchor="middle" class="participant">QemuEnvironmentAdapter</text>
+  <rect x="585" y="260" width="210" height="45" rx="8" fill="#fff" stroke="#94a3b8"/><text x="690" y="288" text-anchor="middle" class="participant">QEMU sensor QOMs</text>
+  <rect x="855" y="260" width="210" height="45" rx="8" fill="#fff" stroke="#94a3b8"/><text x="960" y="288" text-anchor="middle" class="participant">QEMU ADC / HC-SR04 / W1</text>
+  <rect x="1125" y="260" width="250" height="45" rx="8" fill="#fff" stroke="#94a3b8"/><text x="1250" y="288" text-anchor="middle" class="participant">Cistern firmware / sensors</text>
+  <path class="lifeline" d="M150 305V780M420 305V780M690 305V780M960 305V780M1250 305V780"/>
+  <text x="740" y="333" text-anchor="middle" class="msg">1 · Dashboard/test → bridge: input/level_mm (water level, finite numeric) + node_configuration JSON</text><path class="message" d="M150 345H420"/>
+  <text x="740" y="378" text-anchor="middle" class="msg">2 · Dashboard/test → bridge: input/water_temperature and input/air_temperature (−55…125 °C)</text><path class="message" d="M150 390H420"/>
+  <text x="740" y="423" text-anchor="middle" class="msg">3 · Bridge → pressure-sensor QOM: water level; bridge → HC-SR04 QOM: derived distance from the same water level</text><path class="message" d="M420 435H690"/>
+  <text x="740" y="468" text-anchor="middle" class="msg">4 · Pressure-sensor QOM → QEMU ADC1: /machine/soc/adc1 input-mv-8 (ADC1 CH8), output 0–3300 mV</text><path class="message" d="M690 480H960"/>
+  <text x="740" y="513" text-anchor="middle" class="msg">5 · HC-SR04 QOM /machine/soc/hcsr04 → MCU pins: distance-derived echo on PA5 after PA4 trigger</text><path class="message" d="M960 525H1250"/>
+  <text x="740" y="558" text-anchor="middle" class="msg">6 · Bridge → W1 QOM /machine/soc/w1: configured ROM IDs + water/air temperature-milli-c values</text><path class="message" d="M420 570H960"/>
+  <text x="740" y="603" text-anchor="middle" class="msg">7 · QEMU ADC1 CH8 + HC-SR04 PA4/PA5 + W1 PA6 → cistern firmware: sensor samples</text><path class="message" d="M960 615H1250"/>
+  <text x="740" y="648" text-anchor="middle" class="msg">8 · Firmware sensor drivers update CO_OD; CANopen reads/writes CO_OD only (TPDOs publish its values)</text><path class="back" d="M1250 660H150"/>
+  <text x="740" y="724" text-anchor="middle" class="small">Pressure sensor, HC-SR04, and W1/DS18B20 are separate QOM models; model inputs/configuration arrive through QMP.</text>
+  <text x="740" y="751" text-anchor="middle" class="small">Firmware drivers sample ADC/GPIO/W1 and update CO_OD; CANopen has no direct sensor-model interface.</text>
+
+  <rect x="35" y="825" width="1410" height="660" class="panel" fill="#eff6ff" stroke="#38bdf8"/>
+  <text x="740" y="859" text-anchor="middle" class="head">native-sim production collaboration</text>
+  <rect x="45" y="875" width="210" height="45" rx="8" fill="#fff" stroke="#94a3b8"/><text x="150" y="903" text-anchor="middle" class="participant">Dashboard / MQTT</text>
+  <rect x="315" y="875" width="210" height="45" rx="8" fill="#fff" stroke="#94a3b8"/><text x="420" y="903" text-anchor="middle" class="participant">NativeSimAdapter</text>
+  <rect x="585" y="875" width="210" height="45" rx="8" fill="#fff" stroke="#94a3b8"/><text x="690" y="903" text-anchor="middle" class="participant">Sensor models / IPC</text>
+  <rect x="855" y="875" width="210" height="45" rx="8" fill="#fff" stroke="#94a3b8"/><text x="960" y="903" text-anchor="middle" class="participant">native-sim firmware</text>
+  <rect x="1125" y="875" width="190" height="45" rx="8" fill="#fff" stroke="#94a3b8"/><text x="1220" y="903" text-anchor="middle" class="participant">CAN gateway / can2mqtt</text>
+  <rect x="1330" y="875" width="125" height="45" rx="8" fill="#fff" stroke="#94a3b8"/><text x="1392" y="903" text-anchor="middle" class="participant">Home Assistant</text>
+  <path class="lifeline" d="M150 920V1465M420 920V1465M690 920V1465M960 920V1465M1220 920V1465M1392 920V1465"/>
+  <text x="740" y="950" text-anchor="middle" class="msg">1 · Dashboard → NativeSimAdapter: level_mm, water_temperature, air_temperature (only environmental MQTT inputs)</text><path class="message" d="M150 962H420"/>
+  <text x="740" y="995" text-anchor="middle" class="msg">2 · Dashboard → NativeSimAdapter: node_configuration JSON for sensor-model settings</text><path class="message" d="M150 1007H420"/>
+  <text x="740" y="1040" text-anchor="middle" class="msg">3 · NativeSimAdapter → models / UDP IPC 46005: water level; pressure ADC conversion; derived ultrasonic distance</text><path class="message" d="M420 1052H690"/>
+  <text x="740" y="1085" text-anchor="middle" class="msg">4 · NativeSimAdapter → DS18B20 model: water/air temperatures and configured ROM identities</text><path class="message" d="M420 1097H690"/>
+  <text x="740" y="1130" text-anchor="middle" class="msg">5 · Sensor models → native-sim hardware interfaces → firmware drivers: ADC, ultrasonic, and W1 samples</text><path class="message" d="M690 1142H960"/>
+  <text x="740" y="1175" text-anchor="middle" class="msg">6 · Firmware sensor drivers update CO_OD; CANopen stack accesses CO_OD only</text><path class="message" d="M960 1187H1220"/>
+  <text x="740" y="1220" text-anchor="middle" class="msg">7 · CAN controller ↔ UDP-CAN gateway :46100 ↔ can2mqtt observer / CAN peers (node 12 TPDOs)</text><path class="back" d="M1220 1232H1392"/>
+  <text x="740" y="1265" text-anchor="middle" class="msg">8 · Sensor models remain companion-controlled; CANopen does not access simulator IPC or sensor models</text><path class="message" d="M420 1277H960"/>
+  <text x="740" y="1350" text-anchor="middle" class="small">NativeSimAdapter owns pressure conversion/configuration; native_sim_cistern models ultrasonic distance; native_sim_ds18b20 models both W1 probes.</text>
+  <text x="740" y="1378" text-anchor="middle" class="small">Sensor models feed firmware peripherals; firmware drivers update CO_OD, the sole interface used by CANopen.</text>
+  <text x="740" y="1425" text-anchor="middle" class="small">Message arrows are sender → receiver; labels name the value/topic and its destination interface.</text>
+
+  <rect x="35" y="1510" width="1410" height="330" class="panel" fill="#fff7ed" stroke="#fb923c"/>
+  <text x="740" y="1542" text-anchor="middle" class="head">QEMU CANopen collaboration · separate from sensor QOM device</text>
+  <rect x="45" y="1555" width="210" height="42" rx="8" fill="#fff" stroke="#94a3b8"/><text x="150" y="1582" text-anchor="middle" class="participant">Python SDO test client</text>
+  <rect x="315" y="1555" width="210" height="42" rx="8" fill="#fff" stroke="#94a3b8"/><text x="420" y="1582" text-anchor="middle" class="participant">can-host-udp QOM</text>
+  <rect x="585" y="1555" width="210" height="42" rx="8" fill="#fff" stroke="#94a3b8"/><text x="690" y="1582" text-anchor="middle" class="participant">can-bus QOM</text>
+  <rect x="855" y="1555" width="210" height="42" rx="8" fill="#fff" stroke="#94a3b8"/><text x="960" y="1582" text-anchor="middle" class="participant">GartenNode bxCAN</text>
+  <rect x="1125" y="1555" width="250" height="42" rx="8" fill="#fff" stroke="#94a3b8"/><text x="1250" y="1582" text-anchor="middle" class="participant">Cistern firmware CO_OD</text>
+  <path class="lifeline" d="M150 1597V1815M420 1597V1815M690 1597V1815M960 1597V1815M1250 1597V1815"/>
+  <text x="740" y="1620" text-anchor="middle" class="msg">1 · Python SDO client → UDP-CAN gateway → can-host-udp: SDO request, node 12 COB-ID 0x60C</text><path class="message" d="M150 1628H420"/>
+  <text x="740" y="1647" text-anchor="middle" class="msg">2 · can-host-udp → can-bus QOM → bxCAN → CANopen stack: classic CAN frame (DLC 8)</text><path class="message" d="M420 1655H960"/>
+  <text x="740" y="1674" text-anchor="middle" class="msg">3 · CANopen stack reads/writes CO_OD only; sensor drivers separately update firmware-owned OD values</text><path class="message" d="M960 1682H1250"/>
+  <text x="740" y="1719" text-anchor="middle" class="msg">4 · CO_OD → CANopen stack → bxCAN → can-bus → can-host-udp → gateway: SDO response / abort, COB-ID 0x58C</text><path class="back" d="M1250 1727H420"/>
+  <text x="740" y="1770" text-anchor="middle" class="msg">5 · can-host-udp → Python SDO test client: response data; tests exercise 0x1000 and module object 0x2102:0</text><path class="back" d="M420 1778H150"/>
+  <text x="740" y="1808" text-anchor="middle" class="small">QMP controls sensor models; CANopen uses only CO_OD, and CAN frames travel through the UDP-CAN gateway.</text>
+
+  <rect x="35" y="1855" width="1410" height="330" class="panel" fill="#f5f3ff" stroke="#a78bfa"/>
+  <text x="740" y="1887" text-anchor="middle" class="head">native-sim CANopen collaboration · SDO access to firmware CO_OD</text>
+  <rect x="45" y="1900" width="210" height="42" rx="8" fill="#fff" stroke="#94a3b8"/><text x="150" y="1927" text-anchor="middle" class="participant">UdpCanSdoClient</text>
+  <rect x="315" y="1900" width="210" height="42" rx="8" fill="#fff" stroke="#94a3b8"/><text x="420" y="1927" text-anchor="middle" class="participant">UDP-CAN gateway :46100</text>
+  <rect x="585" y="1900" width="210" height="42" rx="8" fill="#fff" stroke="#94a3b8"/><text x="690" y="1927" text-anchor="middle" class="participant">native-sim CAN transport</text>
+  <rect x="855" y="1900" width="210" height="42" rx="8" fill="#fff" stroke="#94a3b8"/><text x="960" y="1927" text-anchor="middle" class="participant">CAN controller</text>
+  <rect x="1125" y="1900" width="250" height="42" rx="8" fill="#fff" stroke="#94a3b8"/><text x="1250" y="1927" text-anchor="middle" class="participant">Cistern firmware CO_OD</text>
+  <path class="lifeline" d="M150 1942V2165M420 1942V2165M690 1942V2165M960 1942V2165M1250 1942V2165"/>
+  <text x="740" y="1965" text-anchor="middle" class="msg">1 · UdpCanSdoClient → gateway :46100: UDP-CAN SDO request, node 12 COB-ID 0x60C</text><path class="message" d="M150 1973H420"/>
+  <text x="740" y="1992" text-anchor="middle" class="msg">2 · Gateway → native-sim CAN transport → CAN controller → CANopen stack: dispatch SDO request</text><path class="message" d="M420 2000H960"/>
+  <text x="740" y="2045" text-anchor="middle" class="msg">3 · CANopen stack accesses CO_OD only; sensor drivers update CO_OD independently of CANopen</text><path class="message" d="M960 2053H1250"/>
+  <text x="740" y="2096" text-anchor="middle" class="msg">4 · Gateway → SDO client: response; native test checks device type 0x1000 and module object 0x2102:0</text><path class="back" d="M420 2104H150"/>
+  <text x="740" y="2142" text-anchor="middle" class="small">Both modules use NativeSimAdapter for native-sim model control; CANopen exchanges data only through CO_OD.</text>
+</svg>

@@ -4,31 +4,18 @@ import logging
 import math
 import os
 import socket
+import threading
+import time
 from typing import Any
 
 LOG = logging.getLogger("cistern-test-companion")
 INPUT_KEYS = frozenset({
-    "level_mm", "pressure_sensor_height", "pressure_measurement_range_mm",
-    "pressure_zero_voltage",
-    "pressure_span_voltage", "ultrasonic_height", "water_temperature",
-    "air_temperature", "water_temperature_rom_id", "air_temperature_rom_id",
+    "level_mm", "water_temperature", "air_temperature",
 })
-ADC_INPUT_KEYS = frozenset({
-    "level_mm", "pressure_sensor_height", "pressure_measurement_range_mm",
-    "pressure_zero_voltage", "pressure_span_voltage",
-})
-DEFAULTS = {
-    "level_mm": 800.0,
-    "pressure_sensor_height": 20.0,
-    "pressure_measurement_range_mm": 3000.0,
-    "pressure_zero_voltage": 0.0,
-    "pressure_span_voltage": 3.3,
-}
-ADC_REFERENCE_MV = 3300.0
-ADC_MAX_RAW = 4095
+DEFAULTS = {"level_mm": 800.0}
 
 
-class CisternInputCompanion:
+class NativeSimAdapter:
     """Convert dashboard pressure calibration into native-sim ADC counts."""
 
     def __init__(
@@ -44,6 +31,8 @@ class CisternInputCompanion:
         self.simulator_address = simulator_address
         self.input_prefix = f"garden/{garden_id}/modules/{module_id}/input/"
         self.inputs = dict(DEFAULTS)
+        self.last_outputs: dict[str, str] = {}
+        self.lock = threading.Lock()
         client.on_connect = self.on_connect
         client.on_message = self.on_message
 
@@ -59,52 +48,37 @@ class CisternInputCompanion:
         key = message.topic[len(self.input_prefix):]
         if key not in INPUT_KEYS:
             return
-        if key in {"water_temperature_rom_id", "air_temperature_rom_id"}:
-            try:
-                rom_id = message.payload.decode("ascii").strip()
-            except (AttributeError, UnicodeDecodeError):
-                return
-            if len(rom_id) != 16 or any(char not in "0123456789abcdefABCDEF"
-                                        for char in rom_id):
-                return
-            try:
-                self._send(f"{key}={rom_id.lower()}")
-            except OSError:
-                LOG.exception("Could not forward cistern ROM ID %s", key)
-            return
         try:
             value = float(message.payload)
         except (ValueError, TypeError, OverflowError):
             return
         if not math.isfinite(value):
             return
-        if key in self.inputs:
-            self.inputs[key] = value
-        try:
-            # Only environment values and the emulated ADC sample enter the
-            # module. Pressure calibration remains private to the companion;
-            # firmware scaling comes exclusively from its own CO_OD.
-            if key in {"level_mm", "ultrasonic_height", "water_temperature",
-                       "air_temperature"}:
-                self._send(f"{key}={value:.6f}")
-            if key in ADC_INPUT_KEYS:
-                self._send(f"pressure_adc_raw={self.pressure_adc_raw()}")
-        except OSError:
-            LOG.exception("Could not forward cistern input %s", key)
+        with self.lock:
+            if key in INPUT_KEYS:
+                self.inputs[key] = value
+        self.tick()
 
-    def pressure_adc_raw(self) -> int:
-        level = max(0.0, min(2500.0, self.inputs["level_mm"]))
-        mount = max(0.0, min(2500.0, self.inputs["pressure_sensor_height"]))
-        range_mm = max(1.0, min(5000.0, self.inputs["pressure_measurement_range_mm"]))
-        zero = max(0.0, min(3.3, self.inputs["pressure_zero_voltage"]))
-        span = max(0.0, min(10.0, self.inputs["pressure_span_voltage"]))
-        fraction = max(0.0, min(1.0, (level - mount) / range_mm))
-        voltage = max(0.0, min(ADC_REFERENCE_MV / 1000.0,
-                               zero + fraction * (span - zero)))
-        return int(voltage * ADC_MAX_RAW / (ADC_REFERENCE_MV / 1000.0) + 0.5)
+    def tick(self) -> None:
+        """Recalculate all cached environment outputs without duplicate frames."""
+        try:
+            with self.lock:
+                packets = [
+                    f"{key}={value:.6f}" for key, value in self.inputs.items()
+                ]
+                for packet in packets:
+                    self._send_if_changed(packet)
+        except OSError:
+            LOG.exception("Could not forward cistern environment model output")
 
     def _send(self, packet: str) -> None:
         self.udp_socket.sendto(packet.encode("ascii"), self.simulator_address)
+
+    def _send_if_changed(self, packet: str) -> None:
+        if self.last_outputs.get(packet.split("=", 1)[0]) == packet:
+            return
+        self._send(packet)
+        self.last_outputs[packet.split("=", 1)[0]] = packet
 
 
 def run_from_environment() -> None:
@@ -122,14 +96,35 @@ def run_from_environment() -> None:
     )
     client.reconnect_delay_set(min_delay=1, max_delay=30)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp_socket:
-        CisternInputCompanion(
+        NativeSimAdapter(
+            client, udp_socket, (simulator, simulator_port), garden, module
+        )
+        stop = threading.Event()
+        adapter = NativeSimAdapter(
             client, udp_socket, (simulator, simulator_port), garden, module
         )
         try:
-            client.connect_async(host, port, 60)
-            client.loop_forever(retry_first_connection=True)
+            client.connect(host, port, 60)
+            client.loop_start()
+            worker = threading.Thread(
+                target=_model_tick_loop,
+                args=(adapter, stop),
+                daemon=True,
+            )
+            worker.start()
+            while not stop.wait(1):
+                pass
+        except KeyboardInterrupt:
+            pass
         finally:
+            stop.set()
+            client.loop_stop()
             client.disconnect()
+
+
+def _model_tick_loop(adapter: NativeSimAdapter, stop: threading.Event) -> None:
+    while not stop.wait(0.01):
+        adapter.tick()
 
 
 if __name__ == "__main__":

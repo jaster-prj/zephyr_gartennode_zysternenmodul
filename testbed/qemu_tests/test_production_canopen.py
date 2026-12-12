@@ -36,7 +36,7 @@ class ProductionCanopenUdpTest(unittest.TestCase):
             raise unittest.SkipTest(f"QEMU binary not found: {QEMU}")
 
     @contextmanager
-    def _running_firmware(self, adc_mv=1500, ultrasonic_mm=1710):
+    def _running_firmware(self, level_mm=800):
         """Start a clean production ECU with QMP-driven sensor stimuli."""
         with tempfile.TemporaryDirectory(prefix="gn-e2e-", dir="/tmp") as temp:
             flash_path = Path(temp) / "w25q128.img"
@@ -54,7 +54,8 @@ class ProductionCanopenUdpTest(unittest.TestCase):
             qemu = subprocess.Popen(
                 [
                     str(QEMU), "-M",
-                    f"gartennode,canbus=bus0,boot-vector-offset={BOOT_VECTOR_OFFSET}",
+                    f"gartennode,canbus=bus0,boot-vector-offset={BOOT_VECTOR_OFFSET},"
+                    "w1-gpio-pin=6",
                     "-object", "can-bus,id=bus0",
                     "-object",
                     "can-host-udp,id=udp0,canbus=bus0,host=127.0.0.1,"
@@ -76,9 +77,23 @@ class ProductionCanopenUdpTest(unittest.TestCase):
                     time.sleep(0.01)
                 self.assertTrue(qmp_path.exists(), "QMP socket did not appear")
                 qmp = QMPClient(str(qmp_path))
-                qmp.set_property("/machine/soc/adc1", "input-mv-8", adc_mv)
+                qmp.execute(
+                    "object-add",
+                    {
+                        "qom-type": "gartennode-pressure-sensor",
+                        "id": "cistern_pressure",
+                    },
+                )
                 qmp.set_property(
-                    "/machine/soc/hcsr04", "distance-mm", ultrasonic_mm
+                    "/objects/cistern_pressure",
+                    "node-configuration",
+                    '{"pressure_sensor_height_mm":20,'
+                    '"pressure_measurement_range_mm":3000,'
+                    '"pressure_zero_voltage_v":0,'
+                    '"pressure_span_voltage_v":3.3}',
+                )
+                qmp.set_property(
+                    "/objects/cistern_pressure", "water-level-mm", level_mm
                 )
                 self._wait_for_bootup(peer, 5)
                 yield peer, local_port, qmp
@@ -115,7 +130,8 @@ class ProductionCanopenUdpTest(unittest.TestCase):
                 [
                     str(QEMU),
                     "-M",
-                    f"gartennode,canbus=bus0,boot-vector-offset={BOOT_VECTOR_OFFSET}",
+                    f"gartennode,canbus=bus0,boot-vector-offset={BOOT_VECTOR_OFFSET},"
+                    "w1-gpio-pin=6",
                     "-object",
                     "can-bus,id=bus0",
                     "-object",
@@ -217,6 +233,10 @@ class ProductionCanopenUdpTest(unittest.TestCase):
     def test_pressure_input_enable_updates_measurement_sdo_and_tpdo(self):
         """Check pressure sensor enable and ADC input through SDO and TPDO1."""
         with self._running_firmware() as (peer, local_port, qmp):
+            self.assertEqual(
+                qmp.get_property("/machine/soc/hcsr04", "distance-mm"),
+                1800,
+            )
             self._sdo_download(peer, local_port, 0x2102, 0, 1, 1)
 
             raw, distance = self._wait_for_pressure_result(peer, local_port)
@@ -346,7 +366,7 @@ class ProductionCanopenUdpTest(unittest.TestCase):
 
     def test_ultrasonic_eeprom_offset_recalculates_distance(self):
         """Change ultrasonic EEPROM offset with a fixed target distance."""
-        with self._running_firmware(ultrasonic_mm=1200) as (
+        with self._running_firmware(level_mm=1400) as (
             peer, local_port, _qmp
         ):
             self._sdo_download(peer, local_port, 0x2110, 0, 1, 1)

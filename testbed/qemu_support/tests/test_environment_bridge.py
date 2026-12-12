@@ -5,14 +5,14 @@ from unittest.mock import Mock
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "testbed/qemu_support"))
-from environment_bridge import EnvironmentBridge, load_profile, module_root
+from environment_bridge import QemuEnvironmentAdapter, load_profile, module_root
 
 
-class EnvironmentBridgeTests(unittest.TestCase):
+class QemuEnvironmentAdapterTests(unittest.TestCase):
     def setUp(self):
         self.client = Mock()
         self.qmp = Mock()
-        self.bridge = EnvironmentBridge(
+        self.bridge = QemuEnvironmentAdapter(
             self.client, self.qmp, module_root("garden-a", "node_1"),
             load_profile("zysternenmodule"),
         )
@@ -21,35 +21,75 @@ class EnvironmentBridgeTests(unittest.TestCase):
         self.bridge._on_connect(self.client, None, None, 0)
         self.client.subscribe.assert_called_once_with([
             ("garden/garden-a/modules/node_1/input/air_temperature", 1),
-            ("garden/garden-a/modules/node_1/input/distance", 1),
-            ("garden/garden-a/modules/node_1/input/pressure", 1),
+            ("garden/garden-a/modules/node_1/input/level_mm", 1),
+            ("garden/garden-a/modules/node_1/input/node_configuration", 1),
             ("garden/garden-a/modules/node_1/input/water_temperature", 1),
         ])
 
-    def test_mqtt_pressure_payload_sets_adc_voltage_via_qmp(self):
-        message = Mock(topic="garden/garden-a/modules/node_1/input/pressure", payload=b"1800")
+    def test_water_level_updates_pressure_and_ultrasonic_models(self):
+        message = Mock(topic="garden/garden-a/modules/node_1/input/level_mm", payload=b"800")
+        self.bridge._on_message(None, None, message)
+        self.assertEqual(self.bridge.process_inputs(), 1)
+        self.assertEqual(self.qmp.set_property.call_args_list[0].args, (
+            "/objects/cistern_pressure", "water-level-mm", 800.0
+        ))
+        self.assertEqual(self.qmp.set_property.call_count, 1)
+
+    def test_water_level_clamps_model_inputs_without_rejecting_environment_value(self):
+        message = Mock(topic="garden/garden-a/modules/node_1/input/level_mm", payload=b"-10")
+        self.bridge._on_message(None, None, message)
+        self.assertEqual(self.bridge.process_inputs(), 1)
+        self.assertEqual(self.qmp.set_property.call_args_list[0].args, (
+            "/objects/cistern_pressure", "water-level-mm", -10.0
+        ))
+        self.assertEqual(self.qmp.set_property.call_count, 1)
+
+    def test_node_configuration_targets_pressure_sensor_model(self):
+        message = Mock(
+            topic="garden/garden-a/modules/node_1/input/node_configuration",
+            payload=b'{"pressure_measurement_range_mm": 5000, "ultrasonic_sensor_height_mm": 3000}',
+        )
         self.bridge._on_message(None, None, message)
         self.assertEqual(self.bridge.process_inputs(), 1)
         self.qmp.set_property.assert_called_once_with(
-            "/machine/soc/adc1", "input-mv-8", 1800
+            "/objects/cistern_pressure",
+            "node-configuration",
+            '{"pressure_measurement_range_mm": 5000, "ultrasonic_sensor_height_mm": 3000}',
+        )
+        self.assertEqual(
+            self.bridge.profile["node_configuration"]["ultrasonic_sensor_height_mm"],
+            3000,
         )
 
     def test_configures_multiple_ds18b20_rom_ids_and_initial_temperatures(self):
-        bridge = EnvironmentBridge(
+        bridge = QemuEnvironmentAdapter(
             Mock(), self.qmp, module_root("garden-a", "cistern"),
             load_profile("zysternenmodule"),
         )
         bridge.configure_devices()
-        self.assertEqual(self.qmp.set_property.call_count, 4)
+        self.qmp.execute.assert_called_once_with(
+            "object-add",
+            {
+                "qom-type": "gartennode-pressure-sensor",
+                "id": "cistern_pressure",
+            },
+        )
+        self.assertEqual(self.qmp.set_property.call_count, 6)
+        self.qmp.set_property.assert_any_call(
+            "/objects/cistern_pressure", "water-level-mm", 800.0
+        )
         self.qmp.set_property.assert_any_call(
             "/machine/soc/w1", "rom-id-0", 0x2801000000000029
         )
         self.qmp.set_property.assert_any_call(
             "/machine/soc/w1", "rom-id-1", 0x2802000000000070
         )
+        self.qmp.set_property.assert_any_call(
+            "/machine/soc/w1", "temperature-milli-c-0", 23750
+        )
 
     def test_temperature_topic_updates_addressed_sensor_value(self):
-        bridge = EnvironmentBridge(
+        bridge = QemuEnvironmentAdapter(
             self.client, self.qmp, module_root("garden-a", "cistern"),
             load_profile("zysternenmodule"),
         )
@@ -63,37 +103,16 @@ class EnvironmentBridgeTests(unittest.TestCase):
             "/machine/soc/w1", "temperature-milli-c-1", -3250
         )
 
-    def test_distance_topic_sets_hcsr04_distance_in_millimeters(self):
-        bridge = EnvironmentBridge(
-            self.client, self.qmp, module_root("garden-a", "cistern"),
-            load_profile("zysternenmodule"),
-        )
-        message = Mock(
-            topic="garden/garden-a/modules/cistern/input/distance",
-            payload=b"1234",
-        )
-        bridge._on_message(None, None, message)
-        self.assertEqual(bridge.process_inputs(), 1)
-        self.qmp.set_property.assert_called_once_with(
-            "/machine/soc/hcsr04", "distance-mm", 1234
-        )
-
-    def test_invalid_distance_is_ignored(self):
-        for payload in (b"12.4", b"-1", b"4001", b""):
+    def test_invalid_water_level_is_ignored(self):
+        for payload in (b"invalid", b"", b"NaN", b"inf"):
             self.qmp.reset_mock()
             self.bridge._on_message(
                 None, None,
-                Mock(topic="garden/garden-a/modules/node_1/input/distance",
+                Mock(topic="garden/garden-a/modules/node_1/input/level_mm",
                      payload=payload),
             )
             self.assertEqual(self.bridge.process_inputs(), 0)
             self.qmp.set_property.assert_not_called()
-
-    def test_invalid_pressure_does_not_change_adc_input(self):
-        message = Mock(topic="garden/garden-a/modules/node_1/input/pressure", payload=b"-1")
-        self.bridge._on_message(None, None, message)
-        self.assertEqual(self.bridge.process_inputs(), 0)
-        self.qmp.set_property.assert_not_called()
 
     def test_gpio_snapshot_reads_mode_and_output_with_qmp(self):
         self.qmp.get_property.side_effect = [4, 2]
@@ -112,19 +131,19 @@ class EnvironmentBridgeTests(unittest.TestCase):
 
     def test_zysternen_profile_defines_its_sensor_channels_and_devices(self):
         profile = load_profile("zysternenmodule")
-        self.assertEqual(profile["adc"]["pressure"]["channel"], 8)
+        self.assertEqual(profile["adc"]["level_mm"]["channel"], 8)
         self.assertEqual(profile["ultrasonic"]["model"], "hc-sr04")
         self.assertEqual(len(profile["onewire"]["sensors"]), 2)
 
     def test_zysternen_profile_subscribes_only_its_sensor_inputs(self):
         client = Mock()
-        bridge = EnvironmentBridge(client, Mock(), module_root("garden-a", "cistern"),
+        bridge = QemuEnvironmentAdapter(client, Mock(), module_root("garden-a", "cistern"),
                                    load_profile("zysternenmodule"))
         bridge._on_connect(client, None, None, 0)
         client.subscribe.assert_called_once_with([
             ("garden/garden-a/modules/cistern/input/air_temperature", 1),
-            ("garden/garden-a/modules/cistern/input/distance", 1),
-            ("garden/garden-a/modules/cistern/input/pressure", 1),
+            ("garden/garden-a/modules/cistern/input/level_mm", 1),
+            ("garden/garden-a/modules/cistern/input/node_configuration", 1),
             ("garden/garden-a/modules/cistern/input/water_temperature", 1),
         ])
         self.assertNotIn("poolmodule", str(bridge.profile))

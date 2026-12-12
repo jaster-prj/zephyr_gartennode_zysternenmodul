@@ -1,5 +1,8 @@
 # Cistern native-sim companion
 
+The [Zysternenmodule test setup diagram](zysternenmodule-test-environment.svg)
+shows both QEMU and native-sim paths, their interfaces, and sensor value ranges.
+
 The cistern repository owns the environment-input bridge in
 `testbed/companion/companion.py`, its dependency file, Dockerfile, and tests.
 Importing the companion does not connect to MQTT or start a process.
@@ -16,17 +19,18 @@ valid if compiled directly in a non-simulator configuration.
 
 The companion subscribes to
 `garden/{GARDEN_ID}/modules/{MODULE_ID}/input/+` at QoS 1, including retained
-values after reconnect. Supported keys:
+values after reconnect. The only environmental keys are:
 
-- `level_mm`, `pressure_sensor_height`
-- `pressure_zero_voltage`, `pressure_span_voltage`
-- `ultrasonic_height`
-- `water_temperature`, `air_temperature`
+- `level_mm` — water level in millimeters
+- `water_temperature` — water DS18B20 temperature in Celsius
+- `air_temperature` — air DS18B20 temperature in Celsius
 
 Finite numeric payloads are forwarded as ASCII `key=value` UDP datagrams with
-six decimal places, preserving the firmware protocol on port 46005.
-Invalid/nonfinite values and unsupported topics are ignored. Sensor transfer
-models, clamping, calibration, and CANopen measurements remain in firmware.
+six decimal places on port 46005. Water level also drives the companion's fixed
+pressure-transducer model, which sends the resulting ADC count; the native-sim
+ultrasonic model derives target distance from the same level. Sensor mounting,
+range, and ROM identities are model configuration, not environmental inputs.
+Invalid/nonfinite values and unsupported topics are ignored.
 This is an input-only companion; measurements go through CANopen, not MQTT IPC.
 
 ## Run directly

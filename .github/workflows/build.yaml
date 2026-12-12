@@ -107,6 +107,9 @@ jobs:
           apt-get update
           apt-get install -y bzip2
           ./scripts/build-qemu.sh
+          bash /workspace/application/testbed/qemu_device/install-qemu-device.sh ./qemu-src
+          ninja -C build/qemu qemu-system-arm
+          install -m 0755 build/qemu/qemu-system-arm build/qemu-system-arm
       - name: Test production firmware in QEMU
         working-directory: ./zephyr_workspace/application
         env:

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import queue
 import re
@@ -83,7 +84,7 @@ class QMPClient:
         self.socket.close()
 
 
-class EnvironmentBridge:
+class QemuEnvironmentAdapter:
     """MQTT callbacks enqueue sensor updates; the main loop performs QMP I/O."""
 
     def __init__(self, client: Any, qmp: Any, root: str,
@@ -112,7 +113,24 @@ class EnvironmentBridge:
         client.on_message = self._on_message
 
     def configure_devices(self) -> None:
-        """Load the module's DS18B20 ROMs and startup temperatures into QEMU."""
+        """Create the pressure transducer model and configure separate peripherals."""
+        self.qmp.execute(
+            "object-add",
+            {
+                "qom-type": "gartennode-pressure-sensor",
+                "id": "cistern_pressure",
+            },
+        )
+        self.qmp.set_property(
+            "/objects/cistern_pressure",
+            "node-configuration",
+            json.dumps(self.profile.get("node_configuration", {})),
+        )
+        self.qmp.set_property(
+            "/objects/cistern_pressure",
+            "water-level-mm",
+            float(self.profile.get("initial_level_mm", 800)),
+        )
         for index, sensor in enumerate(
             self.profile.get("onewire", {}).get("sensors", [])
         ):
@@ -126,11 +144,11 @@ class EnvironmentBridge:
                 raise ValueError(f"ROM ID {rom!r} has an invalid Dallas CRC")
             qemu_index = int(sensor.get("qemu_index", index))
             self.qmp.set_property("/machine/soc/w1", f"rom-id-{qemu_index}", rom_value)
-            initial_mc = round(float(sensor.get("initial_c", 20.0)) * 1000)
+            initial_c = float(sensor.get("initial_c", 20.0))
             self.qmp.set_property(
                 "/machine/soc/w1",
                 f"temperature-milli-c-{qemu_index}",
-                initial_mc,
+                round(initial_c * 1000),
             )
 
     def _on_connect(self, client: Any, userdata: Any, flags: Any,
@@ -151,33 +169,28 @@ class EnvironmentBridge:
         if message.topic in self.input_topics:
             self.pending.put((message.topic, bytes(message.payload)))
 
-    def _set_adc(self, topic: str, payload: bytes) -> bool:
+    def _set_water_level(self, payload: bytes) -> bool:
+        ultrasonic = self.profile.get("ultrasonic", {})
+        try:
+            level_mm = float(payload.decode("ascii").strip())
+            if not math.isfinite(level_mm):
+                raise ValueError("water level must be finite")
+        except (UnicodeDecodeError, ValueError, OverflowError) as exc:
+            LOG.warning("Ignoring invalid water level %r: %s", payload, exc)
+            return False
+        self.qmp.set_property(
+            "/objects/cistern_pressure", "water-level-mm", level_mm
+        )
+        return True
+
+    def _set_environment_input(self, topic: str, payload: bytes) -> bool:
         key = topic.removeprefix(self.input_prefix)
         spec = self.profile.get("adc", {}).get(key)
         if spec is None:
             return False
-        try:
-            value = float(payload.decode("ascii").strip())
-            if key == "ph" and not 0 <= value <= 14:
-                raise ValueError("pH must be in [0, 14]")
-            if key == "pressure" and value < 0:
-                raise ValueError("pressure must be non-negative")
-            if key == "ph":
-                mv = round(spec.get("offset_mv", 0) + value * spec.get("gain_mv_per_unit", 1))
-            elif key == "orp":
-                mv = round(spec.get("offset_mv", 0) + value * spec.get("gain_milli", 1000) / 1000)
-            else:
-                # Profile may define a physical transfer; otherwise pressure is
-                # treated as a direct millivolt value until calibrated.
-                mv = round(spec.get("offset_mv", 0) + value * spec.get("gain_mv_per_unit", 1))
-            mv = max(0, min(3300, mv))
-        except (UnicodeDecodeError, ValueError, OverflowError) as exc:
-            LOG.warning("Ignoring invalid %s value %r: %s", key, payload, exc)
+        if key != "level_mm":
             return False
-        controller = spec.get("controller", "adc1")
-        channel = int(spec["channel"])
-        self.qmp.set_property(f"/machine/soc/{controller}", f"input-mv-{channel}", mv)
-        return True
+        return self._set_water_level(payload)
 
     def process_inputs(self) -> int:
         count = 0
@@ -192,45 +205,38 @@ class EnvironmentBridge:
                 if sensor_info is None:
                     LOG.warning("Ignoring unmapped 1-Wire temperature role %s", role)
                     continue
-                index, _sensor = sensor_info
+                _index, _sensor = sensor_info
                 try:
                     temperature_c = float(payload.decode("ascii").strip())
                     if not -55 <= temperature_c <= 125:
                         raise ValueError("DS18B20 temperature must be in -55..125 C")
-                    temperature_mc = round(temperature_c * 1000)
                     self.qmp.set_property(
                         "/machine/soc/w1",
-                        f"temperature-milli-c-{index}",
-                        temperature_mc,
+                        f"temperature-milli-c-{sensor_info[0]}",
+                        round(temperature_c * 1000),
                     )
                     count += 1
                 except (UnicodeDecodeError, ValueError, RuntimeError, OSError) as exc:
                     LOG.warning("Ignoring invalid temperature %r on %s: %s",
                                 payload, topic, exc)
                 continue
-            ultrasonic = self.profile.get("ultrasonic")
-            if ultrasonic and topic == f"{self.input_prefix}{ultrasonic['mqtt_input']}":
+            if topic == f"{self.input_prefix}node_configuration":
                 try:
-                    text = payload.decode("ascii").strip()
-                    if not re.fullmatch(r"\d+", text):
-                        raise ValueError("distance must be an integer number of millimeters")
-                    distance_mm = int(text)
-                    minimum = int(ultrasonic.get("min_mm", 0))
-                    maximum = int(ultrasonic.get("max_mm", 4000))
-                    if not minimum <= distance_mm <= maximum:
-                        raise ValueError(
-                            f"distance must be in {minimum}..{maximum} mm"
-                        )
+                    configuration = json.loads(payload.decode("utf-8"))
+                    if not isinstance(configuration, dict):
+                        raise ValueError("node configuration must be a JSON object")
                     self.qmp.set_property(
-                        "/machine/soc/hcsr04", "distance-mm", distance_mm
+                        "/objects/cistern_pressure",
+                        "node-configuration",
+                        json.dumps(configuration),
                     )
+                    self.profile["node_configuration"] = configuration
                     count += 1
                 except (UnicodeDecodeError, ValueError, RuntimeError, OSError) as exc:
-                    LOG.warning("Ignoring invalid distance %r on %s: %s",
-                                payload, topic, exc)
+                    LOG.warning("Ignoring invalid node configuration: %s", exc)
                 continue
             try:
-                count += bool(self._set_adc(topic, payload))
+                count += bool(self._set_environment_input(topic, payload))
             except (OSError, RuntimeError, KeyError, ValueError):
                 LOG.exception("Could not apply MQTT sensor input %s", topic)
 
@@ -271,7 +277,7 @@ class EnvironmentBridge:
                 f"{self.root}/state/actor/{actor}", payload, qos=1, retain=False
             )
 
-    def serve(self, stop: Any, poll_interval: float = 0.1) -> None:
+    def serve(self, stop: Any, poll_interval: float = 0.01) -> None:
         while not stop.is_set():
             self.process_inputs()
             self.poll_outputs()
@@ -297,7 +303,7 @@ def run_from_environment() -> None:
     client.reconnect_delay_set(min_delay=1, max_delay=30)
     stop = threading.Event()
     qmp = QMPClient(qmp_path)
-    bridge = EnvironmentBridge(client, qmp, root, profile)
+    bridge = QemuEnvironmentAdapter(client, qmp, root, profile)
     try:
         bridge.configure_devices()
         client.connect(broker, broker_port, keepalive=30)

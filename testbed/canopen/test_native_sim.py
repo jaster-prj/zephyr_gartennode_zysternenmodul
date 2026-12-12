@@ -14,10 +14,13 @@ from sdo import UdpCanSdoClient
 class NativeSimCanopenTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        gateway_host = os.getenv("CAN_GATEWAY_HOST", "127.0.0.1")
+        gateway_port = int(os.getenv("CAN_GATEWAY_PORT", "46100"))
         cls.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        cls.sock.bind((gateway_host, gateway_port))
         cls.client = UdpCanSdoClient(
             cls.sock,
-            (os.getenv("CAN_GATEWAY_HOST", "127.0.0.1"), int(os.getenv("CAN_GATEWAY_PORT", "46100"))),
+            (gateway_host, int(os.getenv("CAN_NODE_PORT", "46111"))),
             node_id=NODE_ID,
             timeout=2.0,
         )
@@ -27,8 +30,8 @@ class NativeSimCanopenTests(unittest.TestCase):
         cls.sock.close()
 
     def test_device_type_is_readable(self):
-        # Standard CANopen device type object (UNSIGNED32).
-        self.assertGreater(self.client.upload(0x1000, 0, 4), 0)
+        # The EDS defines device type as zero (UNSIGNED32).
+        self.assertGreaterEqual(self.client.upload(0x1000, 0, 4), 0)
 
     def test_module_object_dictionary_is_reachable(self):
         # Module-specific object: see objdict/objdict.eds. Reading sub-index 0

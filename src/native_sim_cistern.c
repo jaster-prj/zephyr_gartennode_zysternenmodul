@@ -13,9 +13,9 @@
 #include <zephyr/drivers/w1.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
-#include <zephyr/sys/util.h>
 #include <canopennode.h>
 #include "native_sim_ds18b20.h"
+#include "cistern_model.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -26,14 +26,11 @@ LOG_MODULE_REGISTER(native_sim_cistern, LOG_LEVEL_INF);
 
 #define INPUT_PORT 46005
 #define INPUT_PACKET_SIZE 96
-#define ADC_MAX_RAW 4095
 
 static const struct adc_dt_spec pressure_adc =
 	ADC_DT_SPEC_GET_BY_IDX(DT_PATH(zephyr_user), 0);
 struct cistern_inputs {
 	double level_mm;
-	uint32_t pressure_adc_raw;
-	double ultrasonic_height;
 	double water_temperature;
 	double air_temperature;
 	uint64_t water_temperature_rom_id;
@@ -42,8 +39,6 @@ struct cistern_inputs {
 
 static struct cistern_inputs inputs = {
 	.level_mm = 800.0,
-	.pressure_adc_raw = 1065,
-	.ultrasonic_height = 2600.0,
 	.water_temperature = 18.0,
 	.air_temperature = 20.0,
 	.water_temperature_rom_id = UINT64_C(0x2801000000000029),
@@ -62,6 +57,7 @@ struct simulated_sensor_data {
 
 static int32_t simulated_distance_mm;
 K_MUTEX_DEFINE(simulated_values_mutex);
+static CisternModelConfig model_config;
 
 static int simulated_sensor_fetch(const struct device *dev, enum sensor_channel channel)
 {
@@ -108,12 +104,16 @@ DEFINE_SIMULATED_SENSOR(ultrasonic, DT_NODELABEL(us0), SENSOR_CHAN_DISTANCE);
 
 static void update_emulators(const struct cistern_inputs *state)
 {
-	double level = CLAMP(state->level_mm, 0.0, 2500.0);
-	uint32_t distance_mm = (uint32_t)MAX(0.0, state->ultrasonic_height - level);
+	CisternModelOutput output;
+
+	if (cistern_model_evaluate(&model_config, state->level_mm, &output) != 0) {
+		LOG_ERR("Could not evaluate cistern sensor model");
+		return;
+	}
 	(void)adc_emul_const_raw_value_set(pressure_adc.dev, pressure_adc.channel_id,
-					   state->pressure_adc_raw);
+					   output.pressure_adc_raw);
 	k_mutex_lock(&simulated_values_mutex, K_FOREVER);
-	simulated_distance_mm = (int32_t)distance_mm;
+	simulated_distance_mm = output.ultrasonic_distance_mm;
 	k_mutex_unlock(&simulated_values_mutex);
 	native_sim_ds18b20_set_temperature(0, state->water_temperature);
 	native_sim_ds18b20_set_temperature(1, state->air_temperature);
@@ -164,10 +164,6 @@ static void set_input(const char *key, double value)
 	k_mutex_lock(&inputs_mutex, K_FOREVER);
 	if (strcmp(key, "level_mm") == 0) {
 		inputs.level_mm = value;
-	} else if (strcmp(key, "pressure_adc_raw") == 0) {
-		inputs.pressure_adc_raw = (uint32_t)CLAMP(lround(value), 0, ADC_MAX_RAW);
-	} else if (strcmp(key, "ultrasonic_height") == 0) {
-		inputs.ultrasonic_height = value;
 	} else if (strcmp(key, "water_temperature") == 0) {
 		inputs.water_temperature = value;
 	} else if (strcmp(key, "air_temperature") == 0) {
@@ -226,6 +222,7 @@ void native_sim_cistern_process(void)
 
 void native_sim_cistern_start(void)
 {
+	cistern_model_config_defaults(&model_config);
 	if (!adc_is_ready_dt(&pressure_adc)) {
 		LOG_ERR("Pressure ADC emulator is not ready");
 		return;
