@@ -29,7 +29,7 @@ static void temperature_search_callback(struct w1_rom rom, void *user_data)
 	uint64_t rom_id = w1_rom_to_uint64(&rom);
 
 	if (rom.family != 0x28) {
-		LOG_DBG("Ignoring 1-Wire device with family code 0x%02x", rom.family);
+		/* A high/floating bus can appear as repeated 0xff ROMs. */
 		return;
 	}
 	if (discovery->count >= ARRAY_SIZE(discovery->rom_addresses)) {

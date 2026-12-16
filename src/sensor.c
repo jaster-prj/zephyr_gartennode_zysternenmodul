@@ -28,6 +28,7 @@ struct sensor_control {
 	atomic_t enabled;
 	struct k_mutex lock;
 	bool ready;
+	bool init_deferred;
 };
 
 static bool locks_initialized;
@@ -47,6 +48,7 @@ static struct sensor_control sensors[] = {
 		.power = GPIO_DT_SPEC_GET(DT_NODELABEL(temperature_sw), gpios),
 		.init = temperature_measurement_init,
 		.read = temperature_measurement_read,
+		.init_deferred = true,
 	},
 };
 
@@ -65,13 +67,26 @@ static void sensor_thread(void *arg, void *unused1, void *unused2)
 
 		k_mutex_lock(&sensor->lock, K_FOREVER);
 		if (atomic_get(&sensor->enabled)) {
-			(void)sensor->read();
-			if (sensor == &sensors[PRESSURE]) {
-				period = OD_pressurePeriode;
-			} else if (sensor == &sensors[ULTRASONIC]) {
-				period = OD_ultrasonicPeriode;
-			} else {
-				period = OD_temperaturePeriode;
+			if (!sensor->ready && sensor->init_deferred) {
+				int ret = sensor->init();
+
+				if (ret == 0) {
+					sensor->ready = true;
+				} else {
+					LOG_WRN("Sensor initialization failed: %d; retrying",
+						ret);
+					period = 5000U;
+				}
+			}
+			if (sensor->ready) {
+				(void)sensor->read();
+				if (sensor == &sensors[PRESSURE]) {
+					period = OD_pressurePeriode;
+				} else if (sensor == &sensors[ULTRASONIC]) {
+					period = OD_ultrasonicPeriode;
+				} else {
+					period = OD_temperaturePeriode;
+				}
 			}
 		}
 		k_mutex_unlock(&sensor->lock);
@@ -97,10 +112,10 @@ int sensor_init(void)
 			continue;
 		}
 		ret = gpio_pin_configure_dt(&sensor->power, GPIO_OUTPUT_INACTIVE);
-		if (ret == 0) {
+		if (ret == 0 && !sensor->init_deferred) {
 			ret = sensor->init();
 		}
-		sensor->ready = (ret == 0);
+		sensor->ready = (ret == 0) && !sensor->init_deferred;
 		if (ret != 0) {
 			LOG_ERR("Sensor %u initialization failed: %d", (unsigned int)i, ret);
 			result = ret;
@@ -123,13 +138,16 @@ static int sensor_set_enabled(enum sensor_index index, uint8_t value)
 	struct sensor_control *sensor = &sensors[index];
 	int ret;
 
-	if (!sensor->ready) {
+	k_mutex_lock(&sensor->lock, K_FOREVER);
+	if (!sensor->ready && !sensor->init_deferred) {
+		k_mutex_unlock(&sensor->lock);
 		return -ENODEV;
 	}
 	ret = gpio_pin_set_dt(&sensor->power, value != 0U);
 	if (ret == 0) {
 		atomic_set(&sensor->enabled, value != 0U);
 	}
+	k_mutex_unlock(&sensor->lock);
 	return ret;
 }
 
