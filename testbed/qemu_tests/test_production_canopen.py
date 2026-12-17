@@ -230,9 +230,38 @@ class ProductionCanopenUdpTest(unittest.TestCase):
                 qemu.stderr.close()
                 peer.close()
 
+    def test_operational_without_tpdos_with_all_sensors_enabled(self):
+        """Exercise all sensor workers in Operational state with TPDOs disabled."""
+        with self._running_firmware() as (peer, local_port, _qmp):
+            for index in (0x2102, 0x2110, 0x2115):
+                self.assertEqual(self._sdo_upload(peer, local_port, index, 0, 1), 0)
+            # Disable TPDO1..4 by setting bit 31 of each COB-ID while
+            # Pre-operational, then verify the node can enter Operational.
+            for tpdo, cob_id in enumerate((0x18C, 0x28C, 0x38C, 0x48C)):
+                self._sdo_download(
+                    peer, local_port, 0x1800 + tpdo, 1, 0x80000000 | cob_id, 4
+                )
+                self.assertEqual(
+                    self._sdo_upload(peer, local_port, 0x1800 + tpdo, 1, 4),
+                    0x80000000 | cob_id,
+                )
+            for index in (0x2102, 0x2110, 0x2115):
+                self._sdo_download(peer, local_port, index, 0, 1, 1)
+            self._start_operational(peer, local_port)
+
+            # Keep polling CANopen SDO while allowing sensor threads to run;
+            # a reboot or worker crash will stop heartbeats/SDO responses.
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                self._sdo_upload(peer, local_port, 0x2104, 0, 4)
+                self._sdo_upload(peer, local_port, 0x2112, 0, 4)
+                self._sdo_upload(peer, local_port, 0x2119, 1, 4)
+            self._wait_for_heartbeat_state(peer, 0x05, 2)
+
     def test_pressure_input_enable_updates_measurement_sdo_and_tpdo(self):
         """Check pressure sensor enable and ADC input through SDO and TPDO1."""
         with self._running_firmware() as (peer, local_port, qmp):
+            self._start_operational(peer, local_port)
             self.assertEqual(
                 qmp.get_property("/machine/soc/hcsr04", "distance-mm"),
                 1800,
@@ -278,6 +307,7 @@ class ProductionCanopenUdpTest(unittest.TestCase):
     def test_pressure_eeprom_calibration_recalculates_distance(self):
         """Change EEPROM pressure calibration while keeping ADC input fixed."""
         with self._running_firmware() as (peer, local_port, _qmp):
+            self._start_operational(peer, local_port)
             for index, value in (
                 (0x2105, 5000), (0x2106, 500), (0x2107, 2500),
                 (0x2108, 100),
@@ -315,6 +345,7 @@ class ProductionCanopenUdpTest(unittest.TestCase):
     def test_ultrasonic_input_enable_updates_measurement_sdo_and_tpdo(self):
         """Check ultrasonic enable and target input through SDO and TPDO2."""
         with self._running_firmware() as (peer, local_port, qmp):
+            self._start_operational(peer, local_port)
             self._sdo_download(peer, local_port, 0x2110, 0, 1, 1)
             measurement, distance = self._wait_for_ultrasonic_result(
                 peer, local_port, expected_offset=0
@@ -342,6 +373,7 @@ class ProductionCanopenUdpTest(unittest.TestCase):
             )
             self.assertGreater(abs(near_measurement - frozen_measurement), 200)
             self.assertEqual(near_distance, 0)
+
             tpdo_measurement, tpdo_distance = self._wait_ultrasonic_tpdo(
                 peer, 0, previous_measurement=frozen_measurement
             )
@@ -364,11 +396,31 @@ class ProductionCanopenUdpTest(unittest.TestCase):
                 no_echo_distance,
             )
 
+    def test_node_starts_preoperational_until_nmt_start(self):
+        """Do not transmit PDOs at startup before an NMT start command."""
+        with self._running_firmware() as (peer, local_port, _qmp):
+            self._wait_for_heartbeat_state(peer, 0x7F, 2)
+
+            deadline = time.monotonic() + 0.3
+            while time.monotonic() < deadline:
+                peer.settimeout(min(0.1, deadline - time.monotonic()))
+                try:
+                    frame = decode(peer.recvfrom(128)[0])
+                except socket.timeout:
+                    continue
+                self.assertNotIn(
+                    frame.can_id, (0x180 + NODE_ID, 0x280 + NODE_ID, 0x380 + NODE_ID),
+                    "TPDO was sent while the node was Pre-operational",
+                )
+
+            self._start_operational(peer, local_port)
+
     def test_ultrasonic_eeprom_offset_recalculates_distance(self):
         """Change ultrasonic EEPROM offset with a fixed target distance."""
         with self._running_firmware(level_mm=1400) as (
             peer, local_port, _qmp
         ):
+            self._start_operational(peer, local_port)
             self._sdo_download(peer, local_port, 0x2110, 0, 1, 1)
             measurement, distance = self._wait_for_ultrasonic_result(
                 peer, local_port, expected_offset=0
@@ -595,6 +647,23 @@ class ProductionCanopenUdpTest(unittest.TestCase):
             if frame.can_id == 0x700 + NODE_ID and frame.data == b"\0":
                 return
         self.fail("CANopen boot-up frame was not observed after reset")
+
+    def _wait_for_heartbeat_state(self, peer, state, timeout):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            peer.settimeout(min(0.2, deadline - time.monotonic()))
+            try:
+                frame = decode(peer.recvfrom(128)[0])
+            except socket.timeout:
+                continue
+            if frame.can_id == 0x700 + NODE_ID and frame.data == bytes((state,)):
+                return
+        self.fail(f"CANopen heartbeat state 0x{state:02x} was not observed")
+
+    def _start_operational(self, peer, local_port):
+        nmt_start = CanFrame(0, 2, 0, bytes((0x01, NODE_ID)))
+        peer.sendto(encode(nmt_start), ("127.0.0.1", local_port))
+        self._wait_for_heartbeat_state(peer, 0x05, 2)
 
 
 if __name__ == "__main__":

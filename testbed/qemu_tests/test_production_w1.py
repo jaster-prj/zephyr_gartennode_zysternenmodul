@@ -89,6 +89,7 @@ class ProductionW1Test(unittest.TestCase):
                 qmp.execute("cont")
                 time.sleep(5)
                 self._wait_for_bootup(can_peer)
+                self._sdo_download(can_peer, local_port, 0x2115, 0, 1, 1)
                 for index, sensor in enumerate(profile["onewire"]["sensors"]):
                     value = self._sdo_upload_float(
                         can_peer, local_port, 0x2119, index + 1
@@ -143,6 +144,8 @@ class ProductionW1Test(unittest.TestCase):
                 output, _ = qemu.communicate(timeout=3)
                 log = output.decode(errors="replace")
                 self.assertNotIn("HC_SR04: Echo signal was not received", log)
+                self.assertIn("Starting DS18B20 discovery", log)
+                self.assertIn("Found DS18B20 sensor", log)
             except Exception as exc:
                 if qmp is not None:
                     qmp.close()
@@ -161,12 +164,16 @@ class ProductionW1Test(unittest.TestCase):
                     except subprocess.TimeoutExpired:
                         qemu.kill()
                         qemu.wait()
+                if qemu.stdout is not None:
+                    qemu.stdout.close()
                 can_peer.close()
 
-    def _sdo_upload_float(self, peer, local_port, index, subindex):
+    def _sdo_upload_float(
+        self, peer, local_port, index, subindex, *, allow_zero=False, timeout=10
+    ):
         request = bytes((0x40,)) + index.to_bytes(2, "little") + bytes((subindex,))
         packet = encode(CanFrame(0x600 + NODE_ID, 8, 0, request.ljust(8, b"\0")))
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + timeout
         received = []
         while time.monotonic() < deadline:
             peer.sendto(packet, ("127.0.0.1", local_port))
@@ -185,9 +192,120 @@ class ProductionW1Test(unittest.TestCase):
                 self.fail(f"SDO abort 0x{abort:08x} at {index:04x}:{subindex:02x}")
             self.assertEqual(frame.data[0], 0x43)
             value = struct.unpack("<f", frame.data[4:8])[0]
-            if value != 0.0:
+            if allow_zero or value != 0.0:
                 return value
         self.fail(f"SDO timeout at {index:04x}:{subindex:02x}; received={received[-10:]}")
+
+    def test_missing_temperature_sensor_does_not_block_and_is_rediscovered(self):
+        """A missing DS18B20 must not block CANopen and should be retried."""
+        profile = load_profile("zysternenmodule")
+        sensor = profile["onewire"]["sensors"][0]
+        with tempfile.TemporaryDirectory(prefix="gn-w1-missing-", dir="/tmp") as temp:
+            flash = Path(temp) / "w25q128.img"
+            flash.write_bytes(b"\xff" * (16 * 1024 * 1024))
+            qmp_path = str(Path(temp) / "qmp.sock")
+            can_peer = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            can_peer.bind(("127.0.0.1", 0))
+            probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            probe.bind(("127.0.0.1", 0))
+            local_port = probe.getsockname()[1]
+            probe.close()
+            qemu = subprocess.Popen(
+                [
+                    str(QEMU),
+                    "-M",
+                    f"gartennode,canbus=bus0,boot-vector-offset={BOOT_VECTOR_OFFSET},"
+                    "w1-gpio-pin=6",
+                    "-object",
+                    "can-bus,id=bus0",
+                    "-object",
+                    f"can-host-udp,id=udp0,canbus=bus0,host=127.0.0.1,"
+                    f"port={can_peer.getsockname()[1]},local-port={local_port}",
+                    "-drive",
+                    f"if=pflash,index=0,format=raw,file={flash}",
+                    "-kernel",
+                    FIRMWARE,
+                    "-nographic",
+                    "-qmp",
+                    f"unix:{qmp_path},server=on,wait=off",
+                    "-S",
+                    "-icount",
+                    "shift=0,sleep=off",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+            qmp = None
+            try:
+                deadline = time.monotonic() + 5
+                while not Path(qmp_path).exists() and time.monotonic() < deadline:
+                    if qemu.poll() is not None:
+                        self.fail(
+                            f"QEMU exited: {qemu.stdout.read().decode(errors='replace')}"
+                        )
+                    time.sleep(0.01)
+                self.assertTrue(Path(qmp_path).exists(), "QMP socket did not appear")
+                qmp = QMPClient(qmp_path)
+                # Leave the QEMU 1-Wire bus empty through boot and a retry.
+                qmp.execute("cont")
+                self._wait_for_bootup(can_peer)
+                self._sdo_download(can_peer, local_port, 0x2115, 0, 1, 1)
+                self.assertEqual(
+                    self._sdo_upload_float(
+                        can_peer, local_port, 0x2119, 1, allow_zero=True
+                    ),
+                    0.0,
+                )
+                time.sleep(5.5)
+                # CANopen remains responsive and measurements remain unchanged
+                # while temperature discovery sees no devices.
+                self.assertEqual(
+                    self._sdo_upload_float(
+                        can_peer, local_port, 0x2119, 1, allow_zero=True
+                    ),
+                    0.0,
+                )
+                # Add one DS18B20 after the absent-device retry. The worker must
+                # discover it without rebooting or blocking the CANopen loop.
+                qmp.set_property(
+                    "/machine/soc/w1", "rom-id-0", int(sensor["rom"], 16)
+                )
+                qmp.set_property(
+                    "/machine/soc/w1",
+                    "temperature-milli-c-0",
+                    round(sensor["initial_c"] * 1000),
+                )
+                value = self._sdo_upload_float(
+                    can_peer, local_port, 0x2119, 1, timeout=15
+                )
+                self.assertAlmostEqual(value, sensor["initial_c"], delta=0.06)
+                qemu.terminate()
+                output, _ = qemu.communicate(timeout=3)
+                log = output.decode(errors="replace")
+                self.assertNotIn("messages dropped", log)
+                self.assertIn("Starting DS18B20 discovery", log)
+                self.assertIn("Found DS18B20 sensor", log)
+            except Exception as exc:
+                if qmp is not None:
+                    qmp.close()
+                    qmp = None
+                if qemu.poll() is None:
+                    qemu.terminate()
+                output, _ = qemu.communicate(timeout=3)
+                self.fail(f"{exc}\nQEMU output:\n{output.decode(errors='replace')}")
+            finally:
+                if qmp is not None:
+                    qmp.close()
+                if qemu.poll() is None:
+                    qemu.terminate()
+                    try:
+                        qemu.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        qemu.kill()
+                        qemu.wait()
+                if qemu.stdout is not None:
+                    qemu.stdout.close()
+                can_peer.close()
 
     def _sdo_download(self, peer, local_port, index, subindex, value, size):
         command = {1: 0x2F, 2: 0x2B, 4: 0x23}[size]

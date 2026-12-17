@@ -11,9 +11,11 @@
 
 #include <zephyr/kernel.h>
 #include <zephyr/drivers/can.h>
+#include <zephyr/drivers/hwinfo.h>
 #include <zephyr/sys/reboot.h>
 #include <zephyr/settings/settings.h>
 #include <zephyr/storage/flash_map.h>
+#include <zephyr/logging/log_ctrl.h>
 #include <canopennode.h>
 #include <string.h>
 
@@ -92,6 +94,22 @@ static CO_SDO_abortCode_t odf_2115(CO_ODF_arg_t *arg)
 	return set_sensor_enable(arg, temperature_enable);
 }
 
+static const char *nmt_state_name(CO_NMT_internalState_t state)
+{
+	switch (state) {
+	case CO_NMT_INITIALIZING:
+		return "Initializing";
+	case CO_NMT_PRE_OPERATIONAL:
+		return "Pre-operational";
+	case CO_NMT_OPERATIONAL:
+		return "Operational";
+	case CO_NMT_STOPPED:
+		return "Stopped";
+	default:
+		return "Unknown";
+	}
+}
+
 /**
  * @brief Initialize CANopen and perform non-real-time application processing.
  */
@@ -105,6 +123,18 @@ int main(void)
 	int64_t timestamp;
 #ifdef CONFIG_CANOPENNODE_STORAGE
 	int ret;
+#endif
+
+#ifdef CONFIG_HWINFO
+	uint32_t reset_cause;
+	int reset_cause_ret = hwinfo_get_reset_cause(&reset_cause);
+
+	if (reset_cause_ret == 0) {
+		LOG_INF("Hardware reset cause: 0x%08x", reset_cause);
+		(void)hwinfo_clear_reset_cause();
+	} else {
+		LOG_WRN("Unable to read hardware reset cause: %d", reset_cause_ret);
+	}
 #endif
 
 	can.dev = CAN_INTERFACE;
@@ -175,10 +205,6 @@ int main(void)
 #endif
 		}
 
-#if defined(CONFIG_BOARD_NATIVE_SIM)
-		/* Exercise pressure acquisition and TPDOs with the ADC emulator. */
-		OD_pressureEnable = 1U;
-#endif
 		pressure_enable(OD_pressureEnable);
 		ultrasonic_enable(OD_ultrasonicEnable);
 		temperature_enable(OD_temperatureEnable);
@@ -205,6 +231,11 @@ int main(void)
 		struct sCO_OD_EEPROM eeprom_old = CO_OD_EEPROM;
 #endif
 
+		CO_NMT_internalState_t previous_nmt_state =
+			CO_NMT_getInternalState(CO->NMT);
+
+		LOG_INF("NMT state: %s (%u)", nmt_state_name(previous_nmt_state),
+			(unsigned int)previous_nmt_state);
 		while (true) {
 			timeout = 1U;
 #if defined(CONFIG_BOARD_NATIVE_SIM)
@@ -214,7 +245,20 @@ int main(void)
 #endif
 			reset = CO_process(CO, (uint16_t)elapsed, &timeout);
 			if (reset != CO_RESET_NOT) {
+				LOG_ERR("CANopen requested reset (command %u)", reset);
+				LOG_PANIC();
 				break;
+			}
+			CO_NMT_internalState_t current_nmt_state =
+				CO_NMT_getInternalState(CO->NMT);
+
+			if (current_nmt_state != previous_nmt_state) {
+				LOG_INF("NMT state changed: %s (%u) -> %s (%u)",
+					nmt_state_name(previous_nmt_state),
+					(unsigned int)previous_nmt_state,
+					nmt_state_name(current_nmt_state),
+					(unsigned int)current_nmt_state);
+				previous_nmt_state = current_nmt_state;
 			}
 #if defined(CONFIG_BOARD_NATIVE_SIM)
 			/*
@@ -282,6 +326,7 @@ int main(void)
 	}
 
 	LOG_INF("Resetting device");
+	LOG_PANIC();
 	CO_delete(&can);
 	sys_reboot(SYS_REBOOT_COLD);
 }

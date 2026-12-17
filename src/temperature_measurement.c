@@ -101,9 +101,11 @@ static int temperature_discover_sensors(void)
 	struct temperature_discovery discovery = {0};
 	uint64_t configured_ids[TEMPERATURE_SENSOR_COUNT];
 	uint64_t active_ids[TEMPERATURE_SENSOR_COUNT] = {0};
+	int found;
 
+	LOG_INF("Starting DS18B20 discovery on 1-Wire bus");
 	if (!device_is_ready(w1_dev)) {
-		LOG_ERR("1-Wire bus is not ready");
+		LOG_ERR("DS18B20 discovery failed: 1-Wire bus is not ready");
 		return -ENODEV;
 	}
 
@@ -131,12 +133,21 @@ static int temperature_discover_sensors(void)
 	}
 
 	if (active_ids[0] != 0U && active_ids[1] != 0U) {
-		LOG_INF("Both configured DS18B20 sensors responded; skipping discovery");
+		LOG_INF("Temperature discovery finished: %u responding DS18B20 sensor(s); "
+			"ROM search skipped because both configured IDs responded",
+			(unsigned int)(active_ids[0] != 0U) +
+				(unsigned int)(active_ids[1] != 0U));
 		return 0;
 	}
 
-	LOG_INF("Searching for unassigned DS18B20 sensors");
-	(void)w1_search_rom(w1_dev, temperature_search_callback, &discovery);
+	LOG_INF("Searching 1-Wire bus for unassigned DS18B20 sensors");
+	found = w1_search_rom(w1_dev, temperature_search_callback, &discovery);
+	if (found < 0) {
+		LOG_ERR("1-Wire ROM search failed: %d", found);
+		return found;
+	}
+	LOG_INF("1-Wire ROM search complete: %d device(s), %u DS18B20 sensor(s)",
+		found, (unsigned int)discovery.count);
 	for (size_t n = 0; n < discovery.count; n++) {
 		uint64_t rom_id = discovery.rom_addresses[n];
 		size_t slot;
@@ -167,21 +178,36 @@ static int temperature_discover_sensors(void)
 		OD_temperatureDS18B20ID[i] = active_ids[i];
 	}
 	CO_UNLOCK_OD();
-	return (active_ids[0] != 0U || active_ids[1] != 0U) ? 0 : -ENODEV;
+	unsigned int responding_count =
+		(unsigned int)(active_ids[0] != 0U) +
+		(unsigned int)(active_ids[1] != 0U);
+
+	LOG_INF("Temperature discovery finished: %u responding DS18B20 sensor(s) "
+		"assigned from %u bus device(s)",
+		responding_count, (unsigned int)discovery.count);
+	if (active_ids[0] == 0U && active_ids[1] == 0U) {
+		LOG_WRN("No DS18B20 sensors responded; discovery will retry");
+		return -ENODEV;
+	}
+	return 0;
 }
 
 int temperature_measurement_init(void)
 {
 	int ret = 0;
 
+	LOG_INF("Initializing temperature measurement");
 	for (size_t i = 0; i < ARRAY_SIZE(sensors); i++) {
 		if (!device_is_ready(sensors[i])) {
-			LOG_ERR("Temperature sensor %u not ready", (unsigned int)i);
+			LOG_ERR("DS18B20 driver instance %u not ready", (unsigned int)i);
 			ret = -ENODEV;
 		}
 	}
 	if (ret == 0) {
 		ret = temperature_discover_sensors();
+	}
+	if (ret != 0) {
+		LOG_WRN("Temperature measurement initialization failed: %d", ret);
 	}
 	return ret;
 }

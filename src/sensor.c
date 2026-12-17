@@ -11,7 +11,7 @@
 
 LOG_MODULE_REGISTER(sensor, CONFIG_CANOPENNODE_LOG_LEVEL);
 
-#define SENSOR_STACK_SIZE 1024
+#define SENSOR_STACK_SIZE 2048
 #define SENSOR_THREAD_PRIORITY K_LOWEST_APPLICATION_THREAD_PRIO
 
 enum sensor_index {
@@ -68,10 +68,12 @@ static void sensor_thread(void *arg, void *unused1, void *unused2)
 		k_mutex_lock(&sensor->lock, K_FOREVER);
 		if (atomic_get(&sensor->enabled)) {
 			if (!sensor->ready && sensor->init_deferred) {
+				LOG_INF("Initializing deferred sensor");
 				int ret = sensor->init();
 
 				if (ret == 0) {
 					sensor->ready = true;
+					LOG_INF("Deferred sensor initialization succeeded");
 				} else {
 					LOG_WRN("Sensor initialization failed: %d; retrying",
 						ret);
@@ -138,16 +140,28 @@ static int sensor_set_enabled(enum sensor_index index, uint8_t value)
 	struct sensor_control *sensor = &sensors[index];
 	int ret;
 
-	k_mutex_lock(&sensor->lock, K_FOREVER);
-	if (!sensor->ready && !sensor->init_deferred) {
-		k_mutex_unlock(&sensor->lock);
-		return -ENODEV;
+	if (index == TEMPERATURE) {
+		LOG_INF("Temperature sensor %s requested",
+			value != 0U ? "enable" : "disable");
 	}
+	/*
+	 * Do not wait for the worker mutex here: deferred temperature
+	 * initialization can be in a slow 1-Wire ROM search. This callback runs
+	 * in the CANopen thread, which must remain responsive to NMT and SDO.
+	 */
 	ret = gpio_pin_set_dt(&sensor->power, value != 0U);
 	if (ret == 0) {
 		atomic_set(&sensor->enabled, value != 0U);
 	}
-	k_mutex_unlock(&sensor->lock);
+	if (index == TEMPERATURE) {
+		if (ret == 0) {
+			LOG_INF("Temperature sensor %s; worker will %s",
+				value != 0U ? "enabled" : "disabled",
+				value != 0U ? "start discovery" : "stop acquisition");
+		} else {
+			LOG_ERR("Failed to set temperature sensor power: %d", ret);
+		}
+	}
 	return ret;
 }
 
